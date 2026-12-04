@@ -2,14 +2,17 @@ name: Weekly featured drives
 
 # Every Sunday, pin Saturday's biggest late drives as the daily drive Sunday through Saturday (build/weekly_featured.py).
 #
-# SportsDataverse refreshes the play-by-play once on Sunday (it lands about 12:00-13:50 UTC) and once on Monday
-# (13:00-16:30 UTC), and now and then the Sunday refresh fails (Oct 25, 2026). So: four tries on Sunday, 12:37-18:37 UTC
-# (6:37am-12:37pm MDT, 5:37-11:37am MST); the first that finds the whole Saturday slate pins the week and the rest exit 2.
-# If Sunday never got there, two Monday tries pin Monday through Saturday. August through January only.
+# SportsDataverse refreshes the play-by-play on Sunday and again on Monday (github.com/sportsdataverse/cfbfastR-data,
+# "Update CFB Data"; daily in December and January). In 2026 Sunday's landed at 11:26-14:53 UTC and failed three times
+# (Oct 25, Nov 22, Nov 29); Monday's landed at 13:07-19:31 UTC, later as the season went on. So: four tries on Sunday,
+# 12:37-18:37 UTC, four on Monday, 15:37-23:37 UTC, and two each on Tuesday and Wednesday, 14:37 and 20:37 UTC. The
+# first that finds the whole Saturday slate pins the rest of the week and the others exit 2. GitHub starts these late
+# (by 4-11 hours in November 2026), so weekly_featured.py works out the dates from the Eastern clock: it starts with
+# today, or with tomorrow from 6pm, and never pins a day that has passed. August through January only.
 #
 # The job never runs a plain build.py, never force-pushes, and pushes only a single commit that changes nothing in
 # docs/data.json except additions (checked twice: by the script before it commits, and here before the push).
-# A failed run, or a week the feed never caught up by Monday's last try, opens an issue labeled weekly-featured that
+# A failed run, or a week the feed never caught up by Wednesday's last try, opens an issue labeled weekly-featured that
 # @mentions the owner; the next run that pins a week closes it. GitHub also emails failed scheduled runs.
 #
 # By hand: Actions -> Weekly featured drives -> Run workflow. dry-run ranks only; rehearsal builds, checks and commits
@@ -22,7 +25,13 @@ on:
     - cron: '37 16 * 1,8-12 0'
     - cron: '37 18 * 1,8-12 0'
     - cron: '37 15 * 1,8-12 1'
-    - cron: '37 17 * 1,8-12 1'   # the last try of the week (FINAL below)
+    - cron: '37 17 * 1,8-12 1'
+    - cron: '37 20 * 1,8-12 1'
+    - cron: '37 23 * 1,8-12 1'
+    - cron: '37 14 * 1,8-12 2'
+    - cron: '37 20 * 1,8-12 2'
+    - cron: '37 14 * 1,8-12 3'
+    - cron: '37 20 * 1,8-12 3'   # the last try of the week (FINAL below)
   workflow_dispatch:
     inputs:
       mode:
@@ -47,7 +56,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  FINAL: '37 17 * 1,8-12 1'
+  FINAL: '37 20 * 1,8-12 3'
 
 jobs:
   featured:
@@ -72,8 +81,7 @@ jobs:
           final=false args=
           case "$EVENT" in
             schedule)
-              mode=run
-              if [ "$(date -u +%u)" = 1 ]; then args="--start $(date -u +%F) --days 6"; fi   # Monday: pin Monday-Saturday
+              mode=run   # no dates: weekly_featured.py starts with today
               [ "$SCHEDULE" = "$FINAL" ] && final=true ;;
             workflow_dispatch) mode=$IN_MODE args=$IN_ARGS ;;
             *) mode=dry-run ;;
@@ -201,11 +209,11 @@ jobs:
           if [ "$LIVE" = failure ]; then what="The drives are pushed to main, but the site still served the old data.json 20 minutes later. Check the latest pages-build-deployment run and Settings -> Pages."
           elif [ "$PUSH" = failure ]; then what="The push to main was refused (main probably moved during the build). Nothing was pushed; the next scheduled run starts over from the new main."
           elif [ "$CHECK" = failure ]; then what="The commit changed more than additions to docs/data.json, so it was not pushed."
-          elif [ "$CODE" = 3 ]; then what="The play-by-play feed never got all of Saturday's games (last try was Monday), so nothing was pinned: this week's dailies stay on the normal rotation."
+          elif [ "$CODE" = 3 ]; then what="The play-by-play feed never got all of Saturday's games (last try was Wednesday), so nothing was pinned: this week's dailies stay on the normal rotation."
           elif [ -z "$CODE" ]; then what="The job failed before weekly_featured.py ran (setup, or downloading the inputs)."
           else what="weekly_featured.py failed with exit $CODE. Nothing was pushed."; fi
           gh label create weekly-featured --color B60205 --description "The Sunday featured-drive job needs a look" 2>/dev/null || true
-          body=$(printf '@%s %s\n\nRun: %s\n\nEnd of the log:\n```\n%s\n```\n\nTo retry by hand: Actions -> Weekly featured drives -> Run workflow, mode `run` (on a Monday, add `--start YYYY-MM-DD --days 6` to pin Monday-Saturday). The next scheduled run that pins a week closes this issue.' \
+          body=$(printf '@%s %s\n\nRun: %s\n\nEnd of the log:\n```\n%s\n```\n\nTo retry by hand: Actions -> Weekly featured drives -> Run workflow, mode `run` (it pins today through Saturday). The next scheduled run that pins a week closes this issue.' \
             "$GITHUB_REPOSITORY_OWNER" "$what" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$(tail -n 40 "$RUNNER_TEMP/run.log" 2>/dev/null)")
           n=$(gh issue list -l weekly-featured -s open --json number -q '.[0].number')
           if [ -n "$n" ]; then gh issue comment "$n" -b "$body"

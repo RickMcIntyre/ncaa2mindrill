@@ -1,14 +1,19 @@
 """Every Sunday: put last Saturday's biggest late drives on the site, one a day, biggest first.
 
-    python weekly_featured.py                 # the real run: fetch, rank, build, pin Sun..Sat, commit, push
+    python weekly_featured.py                 # the real run: fetch, rank, build, pin through Saturday, commit, push
     python weekly_featured.py --dry-run       # fetch and rank only, print the picks
     python weekly_featured.py --saturday 2026-10-17 --start 2026-10-19 --days 2 --no-push
     python weekly_featured.py --commit-only   # the GitHub job: commit, then it checks the commit and pushes itself
 
+It pins Sunday through Saturday. When the feed is late it starts with today instead (Eastern time; tomorrow from 6pm,
+when today is nearly over), so the biggest drive never goes to a day that has passed. --start and --saturday pin
+exactly the days they say.
+
 Exit codes: 0 done, 2 already done for this weekend, 3 the feed doesn't have the whole slate yet (try again later),
 4 nothing to pin (no games that Saturday, or no drive qualified), 1 anything else. Safe to run several times: once
-this Sunday is pinned it stops at exit 2. Before committing it checks that docs/data.json only gained drives, games
-and dates (check_additions.py); if anything published changed it puts the file back and stops at exit 1.
+any day of the week has one of this weekend's drives it stops at exit 2, so a short week isn't filled with repeats.
+Before committing it checks that docs/data.json only gained drives, games and dates (check_additions.py); if anything
+published changed it puts the file back and stops at exit 1.
 
 Inputs are read from raw/ in the main checkout, or from $CFB_RAW (the GitHub job, .github/workflows/weekly-featured.yml).
 The data and the commit go to the checkout this script is in.
@@ -34,8 +39,8 @@ FILES = [('cfbfastR_cfb_pbp', 'play_by_play_{y}.parquet', 'pbp_{y}.parquet'),
 ET = dt.timezone(dt.timedelta(hours=-4))  # games are dated by Eastern kickoff (EDT through early Nov is close enough)
 
 
-def log(*a):
-    print(*a, flush=True)
+def log(*a, **k):
+    print(*a, flush=True, **k)
 
 
 def retry(f, *a, tries=3):
@@ -172,29 +177,52 @@ def rank(season, saturday):
     return df.sort_values('score', ascending=False).drop_duplicates('gid')
 
 
-def main():
+def plan(now, saturday=None, start=None, count=None):
+    """The Saturday to rank and the dates to pin, for a run at `now`. Runs come late (GitHub has started them up to 11
+    hours after their time, past midnight UTC), so this goes by the Eastern clock, not the runner's date."""
+    today = (now.tz_convert('America/New_York') + pd.Timedelta(hours=6)).date()       # from 6pm Eastern, that's tomorrow
+    sat = saturday or today - dt.timedelta(days=(today.weekday() - 5) % 7)
+    first = start or sat + dt.timedelta(days=1)
+    if not (saturday or start):
+        first = max(first, today)
+    n = count or (7 if start else (sat + dt.timedelta(days=7) - first).days + 1)
+    return sat, [first + dt.timedelta(days=i) for i in range(n)]
+
+
+def pinned_already(D, saturday, dates):
+    """The first of `dates` that already has a drive from this weekend's games, or None."""
+    for d in dates:
+        i = D.get('featured', {}).get(str(d))
+        if i is not None and D['scen'][i].get('date', '') >= str(saturday - dt.timedelta(days=2)):
+            return d
+    return None
+
+
+def main(now=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--saturday', help='YYYY-MM-DD (default: the most recent Saturday)')
-    ap.add_argument('--start', help='first date to pin (default: the Sunday after that Saturday)')
-    ap.add_argument('--days', type=int, default=7)
+    ap.add_argument('--start', help='first date to pin (default: the Sunday after that Saturday, or today if that has passed)')
+    ap.add_argument('--days', type=int, help='how many dates to pin (default: through the next Saturday; 7 with --start)')
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--no-fetch', action='store_true')
     ap.add_argument('--no-push', action='store_true')
     ap.add_argument('--commit-only', action='store_true', help='commit but do not push')
     a = ap.parse_args()
-    today = dt.date.today()
-    saturday = dt.date.fromisoformat(a.saturday) if a.saturday else today - dt.timedelta(days=(today.weekday() - 5) % 7)
-    start = dt.date.fromisoformat(a.start) if a.start else saturday + dt.timedelta(days=1)
+    saturday, days = plan(now or pd.Timestamp.now('UTC'), a.saturday and dt.date.fromisoformat(a.saturday),
+                          a.start and dt.date.fromisoformat(a.start), a.days)
     season = saturday.year if saturday.month >= 7 else saturday.year - 1
-    days = [start + dt.timedelta(days=i) for i in range(a.days)]
     log(f'Saturday {saturday}, season {season}, pinning {days[0]}..{days[-1]}')
 
     before = open(DATA, 'rb').read()
     D = json.loads(before)
-    if not a.dry_run and str(days[0]) in D.get('featured', {}):
-        pinned = D['scen'][D['featured'][str(days[0])]]
-        if pinned.get('date', '') >= str(saturday - dt.timedelta(days=2)):
-            log(f'already done: {days[0]} is {pinned["coach"]} ({pinned["date"]})')
+    if not a.dry_run:
+        # by default look at the whole week: a weekend with few drives fills only its first days, and a later try must
+        # not put the same drives up again on the rest. A hand run with its own dates only looks at its first one.
+        week = days[:1] if a.start or a.saturday else [saturday + dt.timedelta(days=i) for i in range(1, 8)]
+        d = pinned_already(D, saturday, week)
+        if d:
+            s = D['scen'][D['featured'][str(d)]]
+            log(f'already done: {d} is {s["coach"]} ({s["date"]})')
             sys.exit(2)
 
     if not a.no_fetch:
